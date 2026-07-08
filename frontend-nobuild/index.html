@@ -1,0 +1,282 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Auto Parts Spec Search</title>
+
+<!-- React + ReactDOM (production builds) -->
+<script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<!-- Babel Standalone: converts the JSX below into plain JS right in the browser -->
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+<style>
+  body { font-family: -apple-system, Segoe UI, Roboto, sans-serif; margin: 0; color: #222; }
+  nav { padding: 16px; border-bottom: 1px solid #ddd; }
+  nav button { margin-right: 16px; background: none; border: none; font-size: 15px; cursor: pointer; padding: 4px 0; }
+  nav button.active { font-weight: bold; border-bottom: 2px solid #222; }
+  .page { max-width: 900px; margin: 0 auto; padding: 24px; }
+  input, button { font-size: 14px; }
+  table { border-collapse: collapse; width: 100%; margin-top: 16px; }
+  td, th { border: 1px solid #ddd; padding: 8px; text-align: left; }
+  .card { border: 1px solid #ddd; border-radius: 8px; padding: 16px; margin-bottom: 12px; }
+  .field-row { margin-bottom: 6px; }
+  .field-row label { display: inline-block; width: 180px; }
+  .field-row input { width: 400px; padding: 4px; }
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<!-- type="text/babel" tells Babel Standalone to transform this script's JSX at load time -->
+<script type="text/babel" data-presets="react">
+
+const { useState, useEffect } = React;
+
+// ---- Config: point this at your running FastAPI backend ----
+const API_BASE = window.API_BASE_URL || "http://localhost:8000";
+
+async function handle(res) {
+  if (!res.ok) {
+    const body = await res.json().catch(() => ({}));
+    throw new Error(body.detail || `Request failed: ${res.status}`);
+  }
+  return res.json();
+}
+
+const api = {
+  searchByPartNumber: (q) =>
+    fetch(`${API_BASE}/api/search/part-number?q=${encodeURIComponent(q)}`).then(handle),
+  searchByVehicle: (year, make, model) =>
+    fetch(`${API_BASE}/api/search/vehicle?year=${year}&make=${encodeURIComponent(make)}&model=${encodeURIComponent(model)}`).then(handle),
+  listMakes: () => fetch(`${API_BASE}/api/search/makes`).then(handle),
+  uploadPdfs: (files) => {
+    const form = new FormData();
+    for (const f of files) form.append("files", f);
+    return fetch(`${API_BASE}/api/admin/upload`, { method: "POST", body: form }).then(handle);
+  },
+  listPartsNeedingReview: () => fetch(`${API_BASE}/api/admin/parts/needs-review`).then(handle),
+  updatePart: (id, fields) =>
+    fetch(`${API_BASE}/api/admin/parts/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(fields),
+    }).then(handle),
+  approvePart: (id) => fetch(`${API_BASE}/api/admin/parts/${id}/approve`, { method: "POST" }).then(handle),
+};
+
+function Nav({ page, setPage }) {
+  return (
+    <nav>
+      <button className={page === "search" ? "active" : ""} onClick={() => setPage("search")}>Search</button>
+      <button className={page === "upload" ? "active" : ""} onClick={() => setPage("upload")}>Admin Upload</button>
+      <button className={page === "review" ? "active" : ""} onClick={() => setPage("review")}>Admin Review</button>
+    </nav>
+  );
+}
+
+function PartCard({ part }) {
+  return (
+    <div className="card">
+      <h3>{part.part_number}</h3>
+      <p>OE Manufacturer: {part.oe_manufacturer || "—"}</p>
+      <p>Casting #: {part.casting_number || "—"}</p>
+      <p>Inlet: {part.inlet || "—"} | Bleeder: {part.bleeder || "—"}</p>
+      {part.applications && part.applications.length > 0 && (
+        <>
+          <strong>Applications:</strong>
+          <ul>
+            {part.applications.map((a, i) => (
+              <li key={i}>
+                {a.make} {a.model} {a.year_start}{a.year_end !== a.year_start ? `–${a.year_end}` : ""}
+              </li>
+            ))}
+          </ul>
+        </>
+      )}
+    </div>
+  );
+}
+
+function SearchPage() {
+  const [mode, setMode] = useState("part");
+  const [partQuery, setPartQuery] = useState("");
+  const [year, setYear] = useState("");
+  const [make, setMake] = useState("");
+  const [model, setModel] = useState("");
+  const [makes, setMakes] = useState([]);
+  const [results, setResults] = useState([]);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState(null);
+
+  useEffect(() => { api.listMakes().then(setMakes).catch(() => {}); }, []);
+
+  async function runSearch(e) {
+    e.preventDefault();
+    setError(null);
+    setLoading(true);
+    try {
+      const data = mode === "part"
+        ? await api.searchByPartNumber(partQuery)
+        : await api.searchByVehicle(year, make, model);
+      setResults(data);
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <div className="page">
+      <h1>Auto Parts Search</h1>
+      <div style={{ marginBottom: 16 }}>
+        <button onClick={() => setMode("part")} disabled={mode === "part"}>Search by Part Number</button>{" "}
+        <button onClick={() => setMode("vehicle")} disabled={mode === "vehicle"}>Search by Year / Make / Model</button>
+      </div>
+      <form onSubmit={runSearch} style={{ display: "flex", gap: 8, marginBottom: 24 }}>
+        {mode === "part" ? (
+          <input placeholder="Part number or CARDONE #" value={partQuery}
+                 onChange={(e) => setPartQuery(e.target.value)} style={{ flex: 1, padding: 8 }} />
+        ) : (
+          <>
+            <input placeholder="Year" type="number" value={year}
+                   onChange={(e) => setYear(e.target.value)} style={{ width: 100, padding: 8 }} required />
+            <input list="makes-list" placeholder="Make" value={make}
+                   onChange={(e) => setMake(e.target.value)} style={{ flex: 1, padding: 8 }} required />
+            <datalist id="makes-list">
+              {makes.map((m) => <option key={m} value={m} />)}
+            </datalist>
+            <input placeholder="Model" value={model}
+                   onChange={(e) => setModel(e.target.value)} style={{ flex: 1, padding: 8 }} required />
+          </>
+        )}
+        <button type="submit">Search</button>
+      </form>
+      {loading && <p>Searching…</p>}
+      {error && <p style={{ color: "red" }}>{error}</p>}
+      <div>
+        {results.map((part) => <PartCard key={part.id} part={part} />)}
+        {!loading && results.length === 0 && <p>No results yet.</p>}
+      </div>
+    </div>
+  );
+}
+
+function AdminUpload() {
+  const [files, setFiles] = useState([]);
+  const [results, setResults] = useState([]);
+  const [uploading, setUploading] = useState(false);
+
+  async function handleUpload() {
+    if (files.length === 0) return;
+    setUploading(true);
+    try {
+      const data = await api.uploadPdfs(files);
+      setResults(data);
+    } catch (err) {
+      alert(err.message);
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  return (
+    <div className="page">
+      <h1>Admin: Upload PDFs</h1>
+      <input type="file" accept="application/pdf" multiple
+             onChange={(e) => setFiles(Array.from(e.target.files))} />
+      <button onClick={handleUpload} disabled={uploading || files.length === 0} style={{ marginLeft: 12 }}>
+        {uploading ? "Processing…" : `Upload ${files.length || ""} PDF(s)`}
+      </button>
+      {results.length > 0 && (
+        <table>
+          <thead>
+            <tr><th>Filename</th><th>Status</th><th>Confidence</th><th>Error</th></tr>
+          </thead>
+          <tbody>
+            {results.map((r) => (
+              <tr key={r.upload_id || r.filename}>
+                <td>{r.filename}</td>
+                <td>{r.status}</td>
+                <td>{r.confidence ?? "—"}</td>
+                <td>{r.error_message || "—"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      )}
+      <p style={{ marginTop: 16, color: "#666" }}>
+        Records marked <code>needs_review</code> require confirmation on the Admin Review tab before
+        they appear in public search results.
+      </p>
+    </div>
+  );
+}
+
+const REVIEW_FIELDS = [
+  "part_number", "cardone", "oe_manufacturer", "bleeder_side",
+  "casting_number", "casting_material", "bracket_casting_number",
+  "bbb_nugeon", "piston_dia", "piston_material", "inlet", "bleeder", "notes",
+];
+
+function AdminReview() {
+  const [parts, setParts] = useState([]);
+  const [edits, setEdits] = useState({});
+
+  function load() {
+    api.listPartsNeedingReview().then(setParts).catch(() => {});
+  }
+  useEffect(load, []);
+
+  function setField(partId, field, value) {
+    setEdits((prev) => ({ ...prev, [partId]: { ...(prev[partId] || {}), [field]: value } }));
+  }
+
+  async function saveAndApprove(part) {
+    const changes = edits[part.id] || {};
+    if (Object.keys(changes).length > 0) {
+      await api.updatePart(part.id, changes);
+    }
+    await api.approvePart(part.id);
+    load();
+  }
+
+  return (
+    <div className="page">
+      <h1>Admin: Review Low-Confidence Extractions</h1>
+      {parts.length === 0 && <p>Nothing needs review right now.</p>}
+      {parts.map((part) => (
+        <div key={part.id} className="card">
+          <h3>{part.part_number}</h3>
+          {REVIEW_FIELDS.map((field) => (
+            <div key={field} className="field-row">
+              <label>{field}</label>
+              <input defaultValue={part[field] || ""} onChange={(e) => setField(part.id, field, e.target.value)} />
+            </div>
+          ))}
+          <button onClick={() => saveAndApprove(part)} style={{ marginTop: 8 }}>Save & Approve</button>
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function App() {
+  const [page, setPage] = useState("search");
+  return (
+    <>
+      <Nav page={page} setPage={setPage} />
+      {page === "search" && <SearchPage />}
+      {page === "upload" && <AdminUpload />}
+      {page === "review" && <AdminReview />}
+    </>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+
+</script>
+</body>
+</html>
